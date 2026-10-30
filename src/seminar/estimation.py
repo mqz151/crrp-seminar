@@ -7,8 +7,115 @@ DECILES = ["Lo10_ex", "Dec2_ex", "Dec3_ex", "Dec4_ex", "Dec5_ex",
 # Newey-West lags: how many days of autocorrelation in the residuals the HAC
 # standard errors account for. Rule of thumb from Newey & West (1994):
 # floor(4 * (T/100)^(2/9)) = floor(10.50) = 10, with T = 7695 daily obs.
+
 NW_LAGS = 10
 
+# Row labels for LaTeX tables
+ROW_LABELS = {"Mkt-RF": r"$r_{Mkt}$", "HML": r"$r_{HML}$"}
+ROW_LABELS.update({
+    "Ann_ALL": r"$\Ann_t$",
+    "Ann_INF": r"$\Ann^{INF}_t$",
+    "Ann_EMP": r"$\Ann^{EMP}_t$",
+    "Ann_FOMC": r"$\Ann^{FOMC}_t$",
+    "Two types": "Days with two types",
+})
+ROW_LABELS.update({p: f"$r_{{{p.replace('_ex', '')}}}$" for p in DECILES})
+ANN_TYPES = ["Ann_INF", "Ann_EMP", "Ann_FOMC"]
+
+
+
+
+
+
+# ------------- Functions for 01_data.ipynb -------------
+def announcement_counts(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Number and share of announcement days by type (Table 1, Panel A).
+
+    Parameters
+    ----------
+    df : DataFrame from load_master(). Must contain "Ann_ALL" and the columns in ANN_TYPES.
+
+    Returns
+    -------
+    DataFrame with one row per announcement variable plus a row for days with
+    two announcement types, and columns:
+        Days      : number of trading days
+        Share (%) : share of all trading days in percent
+    """
+    counts = {col: df[col].sum() for col in ["Ann_ALL"] + ANN_TYPES}
+    n_types = df[ANN_TYPES].sum(axis=1)       # number of announcement types on each day
+    counts["Two types"] = (n_types >= 2).sum()
+
+    out = pd.DataFrame({"Days": pd.Series(counts)})
+    out["Share (%)"] = out["Days"] / len(df) * 100
+    return out
+
+
+def regime_summary(df: pd.DataFrame, ret_col: str, ann_col: str = "Ann_ALL",
+                   nw_lags: int = NW_LAGS, scale: int = 10_000) -> pd.Series:
+    """
+    Summary statistics for one return series on announcement and
+    non-announcement days (Table 1, Panel B).
+
+    Uses test_regime_difference(), so c is the mean on non-announcement days,
+    c + d the mean on announcement days, and d the difference between the two.
+
+    Parameters
+    ----------
+    df : DataFrame from load_master(). Must contain ret_col and ann_col.
+    ret_col : name of the return column, e.g. "Mkt-RF" or "HML".
+    ann_col : name of the 0/1 announcement dummy.
+    nw_lags : number of Newey-West lags.
+    scale : 10_000 converts decimal returns to basis points.
+
+    Returns
+    -------
+    Series with means, difference, t-stat and standard deviations (in bp per day).
+    """
+    y = df[ret_col] * scale
+    ann = df[ann_col]
+
+    res = test_regime_difference(y, ann, nw_lags=nw_lags)
+    c = res.params["const"]
+    d = res.params[ann_col]
+
+    return pd.Series(
+        {
+            "Mean, Ann=1": c + d,
+            "Mean, Ann=0": c,
+            "Difference": d,
+            "t-stat": res.tvalues[ann_col],
+            "SD, Ann=1": y[ann == 1].std(),
+            "SD, Ann=0": y[ann == 0].std(),
+        },
+        name=ret_col,
+    )
+
+
+def panel_to_latex(panel: pd.DataFrame, decimals=2) -> str:
+    """
+    Turn a results DataFrame into the body rows of a LaTeX tabular.
+
+    Parameters
+    ----------
+    panel : DataFrame with one row per series or variable.
+    decimals : number of decimals, either one number for all columns or a list
+        with one number per column, e.g. [0, 1].
+
+    Returns
+    -------
+    String with one LaTeX row per DataFrame row, ready to paste into Overleaf.
+    """
+    if isinstance(decimals, int):
+        decimals = [decimals] * panel.shape[1]
+
+    lines = []
+    for name, row in panel.iterrows():
+        label = ROW_LABELS.get(name, name)
+        values = " & ".join(f"${v:.{d}f}$" for v, d in zip(row, decimals))
+        lines.append(f"{label} & {values} " + r"\\")
+    return "\n".join(lines)
 
 
 # ------------- Functions for 02_betas.ipynb -------------
