@@ -119,45 +119,49 @@ def panel_to_latex(panel: pd.DataFrame, decimals=2) -> str:
 
 
 # ------------- Functions for 02_betas.ipynb -------------
-def estimate_betas(df: pd.DataFrame) -> pd.DataFrame:
+def estimate_betas(df: pd.DataFrame, cols: list = DECILES) -> pd.DataFrame:
     """
-    Estimate full-sample CAPM alpha and beta for each B/M decile (Equation 1).
+    Estimate full-sample CAPM alpha and beta for each portfolio (Equation 1).
 
         Parameters
         ----------
         df : DataFrame from load_master(). Must contain the columns:
         "Mkt-RF"  : market excess return
-        DECILES   : ten decile excess returns, named "Lo10_ex", "Dec2_ex", ..., "Dec9_ex", "Hi10_ex"
+        cols : list of portfolio columns, DECILES by default. Use SBM25 for the
+            25 size-B/M portfolios.
 
         Returns
         -------
-        DataFrame with one row per decile and columns:
-            alpha_bp : CAPM alpha in basis points per day
-            beta     : market beta
-            se_beta  : heteroskedasticity-robust (HC1) standard error of beta
+        DataFrame with one row per portfolio and columns:
+            alpha_bp    : CAPM alpha in basis points per day
+            se_alpha_bp : heteroskedasticity-robust (HC1) standard error of alpha in basis points
+            beta        : market beta
+            se_beta     : heteroskedasticity-robust (HC1) standard error of beta
     """
     X = sm.add_constant(df["Mkt-RF"]) # builds the design matrix X for the RH-side of the regression, adding a constant term for the intercept -> X = (1, Mkt-RF)
-    rows = {} # empty dictionary to store the results for each decile
-    for p in DECILES:
+    rows = {} # empty dictionary to store the results for each portfolio
+    for p in cols:
         res = sm.OLS(df[p], X, missing="raise").fit(cov_type="HC1") # fit(cov_type="HC1") uses heteroskedasticity-robust standard errors
         rows[p] = {
             "alpha_bp": res.params["const"] * 10_000,
             "se_alpha_bp": res.bse["const"] * 10_000,
             "beta": res.params["Mkt-RF"],
             "se_beta": res.bse["Mkt-RF"],
-        } # adds value to the dictionary for each decile, with the key being the decile name and the value being another dictionary containing the estimated alpha (in basis points), beta, and standard error of beta
-    return pd.DataFrame(rows).T # returns a DataFrame with parameters as rows and deciles as columns. .T transposes the DataFrame so that deciles are rows and parameters are columns.
+        } # adds value to the dictionary for each portfolio, with the key being the portfolio name and the value being another dictionary containing the estimated alpha (in basis points), beta, and their standard errors
+    return pd.DataFrame(rows).T # returns a DataFrame with parameters as rows and portfolios as columns. .T transposes the DataFrame so that portfolios are rows and parameters are columns.
 
 
 # ------------ Functions for 03_fama_macbeth.ipynb -------------
-def fama_macbeth(df: pd.DataFrame, betas: pd.DataFrame) -> pd.DataFrame:
+def fama_macbeth(df: pd.DataFrame, betas: pd.DataFrame, cols: list = DECILES) -> pd.DataFrame:
     """
-    Daily cross-sectional regressions of decile excess returns on betas (Equation 2).
+    Daily cross-sectional regressions of portfolio excess returns on betas (Equation 2).
 
     Parameters
     ----------
-    df : DataFrame from load_master(). Must contain the decile columns in DECILES.
-    betas : DataFrame from estimate_betas(), indexed by decile with a "beta" column.
+    df : DataFrame from load_master(). Must contain the columns in cols.
+    betas : DataFrame from estimate_betas(), indexed by portfolio with a "beta" column.
+    cols : list of portfolio columns, DECILES by default. Use SBM25 for the
+        25 size-B/M portfolios.
 
     Returns
     -------
@@ -165,9 +169,9 @@ def fama_macbeth(df: pd.DataFrame, betas: pd.DataFrame) -> pd.DataFrame:
         gamma0 : daily intercept
         gamma1 : daily slope on beta (the daily reward for market risk)
     """
-    X = sm.add_constant(betas.loc[DECILES, "beta"])
+    X = sm.add_constant(betas.loc[cols, "beta"])
     rows = {}
-    for date, returns in df[DECILES].iterrows(): # iterates over each row of the DataFrame df[DECILES], where date is the index (date) and returns is a Series containing the decile excess returns for that date
+    for date, returns in df[cols].iterrows(): # iterates over each row of the DataFrame df[cols], where date is the index (date) and returns is a Series containing the portfolio excess returns for that date
         res = sm.OLS(returns, X, missing="raise").fit()
         rows[date] = {
             "gamma0": res.params["const"],
@@ -199,15 +203,18 @@ def test_regime_difference(y: pd.Series, ann: pd.Series, nw_lags: int = NW_LAGS)
         cov_type="HAC", cov_kwds={"maxlags": nw_lags})
 
 
-def regime_r2(df: pd.DataFrame, betas: pd.DataFrame, ann: pd.Series) -> pd.DataFrame:
+def regime_r2(df: pd.DataFrame, betas: pd.DataFrame, ann: pd.Series,
+              cols: list = DECILES) -> pd.DataFrame:
     """
-    Regress average decile excess returns on betas within each regime (descriptive fit).
+    Regress average portfolio excess returns on betas within each regime (descriptive fit).
 
     Parameters
     ----------
-    df : DataFrame from load_master(). Must contain the decile columns in DECILES.
-    betas : DataFrame from estimate_betas(), indexed by decile with a "beta" column.
+    df : DataFrame from load_master(). Must contain the columns in cols.
+    betas : DataFrame from estimate_betas(), indexed by portfolio with a "beta" column.
     ann : Series of 0/1 announcement dummies with the same date index as df.
+    cols : list of portfolio columns, DECILES by default. Use SBM25 for the
+        25 size-B/M portfolios.
 
     Returns
     -------
@@ -216,11 +223,11 @@ def regime_r2(df: pd.DataFrame, betas: pd.DataFrame, ann: pd.Series) -> pd.DataF
         gamma1_bp : slope on beta in basis points per day
         R2        : share of the cross-sectional variation in average returns explained by beta
     """
-    X = sm.add_constant(betas.loc[DECILES, "beta"])
+    X = sm.add_constant(betas.loc[cols, "beta"])
     labels = {0: "Non-announcement", 1: "Announcement"}
 
-    avg_returns = df[DECILES].groupby(ann).mean().rename(index=labels)
-    avg_returns.loc["All days"] = df[DECILES].mean()
+    avg_returns = df[cols].groupby(ann).mean().rename(index=labels)
+    avg_returns.loc["All days"] = df[cols].mean()
 
     rows = {}
     for regime, returns in avg_returns.iterrows():
@@ -300,3 +307,36 @@ def regime_coefficients(res, info_col: str) -> pd.DataFrame:
             "p_value": float(test.pvalue),
         }
     return pd.DataFrame(rows).T
+
+
+# ------------- Functions for 05_robustness_25.ipynb -------------
+def to_grid(values: pd.Series) -> pd.DataFrame:
+    """
+    Arrange 25 portfolio values (ordered S1B1, S1B2, ..., S5B5) in a 5x5 table.
+
+    Rows are size quintiles (S1 = small), columns are B/M quintiles (B1 = growth).
+    """
+    return pd.DataFrame(
+        values.to_numpy().reshape(5, 5),
+        index=[f"S{s}" for s in range(1, 6)],
+        columns=[f"B{b}" for b in range(1, 6)],
+    )
+
+
+def spread_table(series: dict) -> pd.DataFrame:
+    """
+    Cross-sectional spread of a portfolio statistic for each set of portfolios.
+
+    Parameters
+    ----------
+    series : dict mapping a name to a Series with one value per portfolio,
+        e.g. {"Deciles": ..., "25 portfolios": ...}.
+
+    Returns
+    -------
+    DataFrame with rows Min, Max, Range and SD, and one column per set of portfolios.
+    """
+    out = pd.DataFrame({name: s.agg(["min", "max", "std"]) for name, s in series.items()})
+    out = out.rename(index={"min": "Min", "max": "Max", "std": "SD"})
+    out.loc["Range"] = out.loc["Max"] - out.loc["Min"]
+    return out.loc[["Min", "Max", "Range", "SD"]]
