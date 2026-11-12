@@ -1,5 +1,6 @@
 import pandas as pd
 import statsmodels.api as sm
+import matplotlib.pyplot as plt
 
 DECILES = ["Lo10_ex", "Dec2_ex", "Dec3_ex", "Dec4_ex", "Dec5_ex",
            "Dec6_ex", "Dec7_ex", "Dec8_ex", "Dec9_ex", "Hi10_ex"]
@@ -23,6 +24,33 @@ ROW_LABELS.update({p: f"$r_{{{p.replace('_ex', '')}}}$" for p in DECILES})
 ANN_TYPES = ["Ann_INF", "Ann_EMP", "Ann_FOMC"]
 
 
+REGIME_LABELS = {0: "Non-announcement", 1: "Announcement"}
+
+
+# LaTeX-like style: Computer Modern font (ships with matplotlib), black and white
+LATEX_STYLE = {
+    "font.family": "serif",
+    "font.serif": ["Palatino", "Palatino Linotype", "TeX Gyre Pagella"],
+    "mathtext.fontset": "custom",
+    "mathtext.rm": "Palatino",
+    "mathtext.it": "Palatino:italic",
+    "mathtext.bf": "Palatino:bold",
+    "mathtext.fallback": "cm",            # symbols Palatino lacks fall back to Computer Modern
+    "axes.formatter.use_mathtext": True,
+    "font.size": 10,
+    "axes.labelsize": 10,
+    "axes.titlesize": 10,
+    "legend.fontsize": 8,
+    "xtick.labelsize": 9,
+    "ytick.labelsize": 9,
+    "axes.edgecolor": "black",
+    "axes.linewidth": 0.8,
+    "xtick.direction": "out",
+    "ytick.direction": "out",
+    "axes.spines.top": False,
+    "axes.spines.right": False,
+    "axes.grid": False,
+}
 
 
 
@@ -203,6 +231,26 @@ def test_regime_difference(y: pd.Series, ann: pd.Series, nw_lags: int = NW_LAGS)
         cov_type="HAC", cov_kwds={"maxlags": nw_lags})
 
 
+def regime_averages(df: pd.DataFrame, ann: pd.Series, cols: list = DECILES) -> pd.DataFrame:
+    """
+    Average returns within each regime.
+
+    Parameters
+    ----------
+    df : DataFrame from load_master(). Must contain the columns in cols.
+    ann : Series of 0/1 announcement dummies with the same date index as df.
+    cols : list of return columns, e.g. DECILES or DECILES + ["Mkt-RF"].
+
+    Returns
+    -------
+    DataFrame with rows "Non-announcement", "Announcement", "All days" and one
+    column per return series (decimal returns per day).
+    """
+    avg = df[cols].groupby(ann).mean().rename(index=REGIME_LABELS)
+    avg.loc["All days"] = df[cols].mean()
+    return avg
+
+
 def regime_r2(df: pd.DataFrame, betas: pd.DataFrame, ann: pd.Series,
               cols: list = DECILES) -> pd.DataFrame:
     """
@@ -224,13 +272,8 @@ def regime_r2(df: pd.DataFrame, betas: pd.DataFrame, ann: pd.Series,
         R2        : share of the cross-sectional variation in average returns explained by beta
     """
     X = sm.add_constant(betas.loc[cols, "beta"])
-    labels = {0: "Non-announcement", 1: "Announcement"}
-
-    avg_returns = df[cols].groupby(ann).mean().rename(index=labels)
-    avg_returns.loc["All days"] = df[cols].mean()
-
     rows = {}
-    for regime, returns in avg_returns.iterrows():
+    for regime, returns in regime_averages(df, ann, cols).iterrows():
         res = sm.OLS(returns, X, missing="raise").fit()
         rows[regime] = {
             "gamma0_bp": res.params["const"] * 10_000,
@@ -239,6 +282,83 @@ def regime_r2(df: pd.DataFrame, betas: pd.DataFrame, ann: pd.Series,
         }
     return pd.DataFrame(rows).T
 
+
+def plot_sml(df, betas, ann, cols=DECILES, path=None, figsize=(6.5, 3.0)):
+    """
+    Plot the security market line (SML) separately for announcement and
+    non-announcement days.
+
+    Each panel shows, for one type of day:
+      - one point per portfolio: average excess return (bp per day) against
+        its full-sample beta from Equation (5),
+      - the fitted SML from regime_r2() (solid line). Its intercept and slope
+        equal the average Fama-MacBeth estimates from Equation (6),
+      - the CAPM prediction, beta times the average market excess return on
+        that type of day (dashed line). If the CAPM holds, the points lie on
+        this line.
+
+    Parameters
+    ----------
+    df      : DataFrame from load_master(), with daily excess returns (decimals) and "Mkt-RF"
+    betas   : DataFrame from estimate_betas(), indexed by portfolio with a "beta" column
+    ann     : Series of 0/1 announcement dummies, e.g. df["Ann_ALL"]
+    cols    : list of portfolio columns, DECILES by default
+    path    : optional file path; if given, the figure is saved there (use .pdf for LaTeX)
+    figsize : figure size in inches; (6.5, 3.0) roughly matches the text width
+              of a standard LaTeX document, so the fonts match the body text
+    """
+    beta = betas.loc[cols, "beta"]
+    x_line = pd.Series([beta.min() - 0.04, beta.max() + 0.04])
+
+    avg = regime_averages(df, ann, cols + ["Mkt-RF"]) * 10_000   # bp per day
+    fits = regime_r2(df, betas, ann, cols)
+    regimes = [("Announcement", "Announcement days"),
+               ("Non-announcement", "Non-announcement days")]
+
+    with plt.rc_context(LATEX_STYLE):
+        fig, axes = plt.subplots(1, 2, figsize=figsize, sharey=True)
+
+        for ax, (regime, title) in zip(axes, regimes):
+            ret = avg.loc[regime, cols]
+            mkt = avg.loc[regime, "Mkt-RF"]
+            g0, g1, r2 = fits.loc[regime, ["gamma0_bp", "gamma1_bp", "R2"]]
+
+            # CAPM prediction (dashed) and fitted SML (solid)
+            ax.plot(x_line, x_line * mkt, color="black", linestyle="--",
+                    linewidth=1.0, label=r"CAPM: $\beta \times$ market excess return")
+            ax.plot(x_line, g0 + g1 * x_line, color="black", linewidth=1.2,
+                    label="Fitted SML")
+
+            # Portfolios (filled) and the market itself at beta = 1 (open)
+            ax.scatter(beta, ret, color="black", s=14, zorder=3,
+                       label="B/M deciles")
+            ax.scatter([1.0], [mkt], facecolor="white", edgecolor="black",
+                       s=22, linewidth=1.0, zorder=3, label="Market")
+
+            # Label only the two extreme deciles, with a thin leader line
+            hi_offset = (-14, 0) if regime == "Announcement" else (-10, 22)
+            for col, text, offset in [(cols[0], "Lo10 (growth)", (18, -24)),
+                                      (cols[-1], "Hi10 (value)", hi_offset)]:
+                ax.annotate(text, (beta[col], ret[col]), xytext=offset,
+                            textcoords="offset points", fontsize=8,
+                            ha="left" if offset[0] > 0 else "right", va="center",
+                            arrowprops=dict(arrowstyle="-", color="black",
+                                            linewidth=0.5, shrinkA=0, shrinkB=3))
+
+            ax.set_title(title)
+            ax.text(0.03, 0.97, rf"$\bar\gamma_1 = {g1:.1f}$ bp,  $R^2 = {r2:.2f}$",
+                    transform=ax.transAxes, fontsize=8, va="top")
+            ax.set_xlabel("Full-sample CAPM beta")
+
+        axes[0].set_ylim(bottom=0)
+        axes[0].set_ylabel("Average excess return (bp per day)")
+        axes[0].legend(loc="lower right", frameon=False)
+
+        fig.tight_layout()
+        if path is not None:
+            fig.savefig(path, bbox_inches="tight")
+
+    return fig
 
 
 # ------------- Functions for 04_hml.ipynb -------------
