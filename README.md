@@ -1,2 +1,1 @@
-TEMPORARY PLAN:
-- Document data processing done in Excel in this README as well. 
+This repo contains all relevant data, notebooks and code for our seminar project: Conditional Risk and Risk Pricing. 
